@@ -199,6 +199,9 @@ function drawPanel(c){
   c.save(); c.shadowColor='rgba(0,0,0,.5)'; c.shadowBlur=24;
   rr(c,x,y,pw,ph,fs*1.1); c.fillStyle='rgba(16,20,32,.84)'; c.fill(); c.restore();
   rr(c,x,y,pw,ph,fs*1.1); c.strokeStyle='rgba(255,255,255,.14)'; c.lineWidth=1.5; c.stroke();
+  btn('body',x,y,pw,ph,null,{handle:true});
+  btn('title',x,y,pw,hh,null,{handle:true});
+  if(hoverSet.has('title')){ rr(c,x+4,y+4,pw-8,hh-4,fs*.9); c.fillStyle='rgba(110,168,255,.28)'; c.fill(); }
   // tiêu đề
   c.textBaseline='middle'; c.fillStyle='#fff'; c.font='700 '+Math.round(fs*1.1)+'px system-ui,sans-serif';
   c.textAlign='center'; c.fillText(PAGE_TITLE[state.page],cx,y+hh/2+4);
@@ -231,7 +234,7 @@ function drawPanel(c){
       c.fillStyle='#fff'; c.beginPath(); c.arc(on?sx+sw-sh/2:sx+sh/2,sy+sh/2,sh/2-3,0,TAU); c.fill();
       btn('tg'+i,ix,ry,iw,rh,r[2]); });
   } else if(p==='help'){
-    const lines=['Chỉ ngón trỏ vào nút và giữ khoảng 1 giây để chọn.','Hoặc chụm ngón cái với ngón trỏ để bấm ngay.','Chụm vào thanh trắng dưới menu rồi kéo để dời menu.','Xòe bàn tay 1 giây để gọi menu về trước mặt.','Xoay đầu: menu đứng yên trong không gian.'];
+    const lines=['Chỉ ngón trỏ vào nút và giữ khoảng 1 giây để chọn.','Hoặc chụm ngón cái với ngón trỏ để bấm ngay.','Dời menu: chụm vào tiêu đề hoặc chỗ trống rồi kéo, hay đè ngón lên tiêu đề 1 giây.','Xòe bàn tay 1 giây để gọi menu về trước mặt.','Xoay đầu: menu đứng yên trong không gian.'];
     c.fillStyle='#d6e0f7'; c.font=Math.round(fs*.9)+'px system-ui,sans-serif'; c.textAlign='left'; c.textBaseline='top';
     let ty=top+4; for(const l of lines){ c.fillText('•',ix+2,ty); for(const w of wrapText(c,l,iw-fs*1.4)){ c.fillText(w,ix+fs*1.1,ty); ty+=fs*1.3; } ty+=fs*.45; }
   } else if(p==='stats'){
@@ -316,15 +319,40 @@ async function detectLoop(){
 
 /* ============ tương tác ============ */
 const mouse={x:0,y:0,down:false,lookX:0,lookY:0,looking:false};
+// góc trong không gian mà tay đang chỉ tới (tính cả hướng đầu)
+function handAngle(p){ return {yaw:state.yaw+(p.x-SW/2)/ppr, pitch:state.pitch-(p.y-SH/2)/ppr}; }
+function startDrag(h,cur,hold){
+  const a=handAngle(cur), at={x:cur.x,y:cur.y};
+  h.drag={hold, oy:angDiff(state.panel.yaw-a.yaw), op:state.panel.pitch-a.pitch, start:at, at, still:0, moved:false};
+  h.dwell=0; h.dwellId=null; h.palmT=0;
+}
 function interact(dt){
   const now=performance.now(), nh=new Set();
   for(const h of state.hands){
     if(now-h.seen>130){ h.dwell=0; h.dwellId=null; h.palmT=0; continue; }
     const cur=h.pinch?{x:(h.pts[4].x+h.pts[8].x)/2,y:(h.pts[4].y+h.pts[8].y)/2}:h.pts[8]; h.cur=cur;
-    if(h.drag){ if(!h.pinch){ h.drag=null; } else { state.panel.yaw=h.drag.yaw+(cur.x-h.drag.x)/ppr; state.panel.pitch=h.drag.pitch-(cur.y-h.drag.y)/ppr; nh.add('handle'); continue; } }
+    if(h.drag){
+      const d=h.drag;
+      if(d.hold){ // kéo bằng cách đè ngón: dừng tay để thả, hoặc chụm
+        if(dist(cur,d.at)>SH*.03){ d.at={x:cur.x,y:cur.y}; d.still=0; if(dist(cur,d.start)>SH*.08) d.moved=true; } else d.still+=dt;
+        if(h.pinchEdge||d.still>=(d.moved?.8:2)){ h.drag=null; h.blockHold=true; h.cool=.6; toast('Đã đặt menu'); }
+      } else if(!h.pinch) h.drag=null;
+      h.pinchEdge=false;
+      if(h.drag){ const g=handAngle(cur); state.panel.yaw=g.yaw+d.oy; state.panel.pitch=g.pitch+d.op; nh.add('handle'); continue; }
+    }
     const hit=findTarget(cur.x,cur.y); if(hit) nh.add(hit.id);
-    if(h.pinchEdge){ h.pinchEdge=false; if(hit){ if(hit.handle) h.drag={x:cur.x,y:cur.y,yaw:state.panel.yaw,pitch:state.panel.pitch}; else if(hit.fn) hit.fn(); h.cool=.6; h.dwell=0; h.dwellId=null; continue; } }
+    if(h.pinchEdge){ h.pinchEdge=false; if(hit){ if(hit.handle) startDrag(h,cur,false); else if(hit.fn) hit.fn(); h.cool=.6; h.dwell=0; h.dwellId=null; continue; } }
     h.cool-=dt;
+    const grip=hit&&(hit.id==='title'||hit.id==='handle');
+    if(!grip) h.blockHold=false;
+    else if(!h.pinch){
+      h.palmT=0;
+      if(state.dwell&&!h.blockHold&&h.cool<=0){
+        if(h.dwellId!=='grip'){ h.dwellId='grip'; h.dwell=0; }
+        h.dwell+=dt; if(h.dwell>=DWELL) startDrag(h,cur,true);
+      }
+      continue;
+    }
     if(state.dwell&&hit&&!hit.handle&&h.cool<=0){
       if(h.dwellId===hit.id){ h.dwell+=dt; if(h.dwell>=DWELL){ hit.fn&&hit.fn(); h.dwell=0; h.dwellId=null; h.cool=1; } }
       else { h.dwellId=hit.id; h.dwell=0; }
